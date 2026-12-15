@@ -246,20 +246,21 @@ class Downloader:
         self._js_opts_cache: dict | None = None
 
     def _get_cookie_opts(self) -> dict:
-        if self._cookie_opts_cache is not None:
-            return self._cookie_opts_cache
         result = {}
         try:
             settings_path = os.path.join(os.path.expanduser("~"), ".plumm_downloader.json")
+            if not os.path.exists(settings_path):
+                print(f"Cookie settings not found at {settings_path}")
+                return {}
             with open(settings_path) as f:
                 settings = json.load(f)
             method = settings.get('method')
             if method == 'a':
-                cookies_path = settings.get('cookies_path')
+                cookies_path = settings.get('cookies_path', '').strip()
                 if cookies_path and os.path.exists(cookies_path):
                     result = {'cookiefile': cookies_path}
                 else:
-                    print("Cookies file missing or path wrong")
+                    print(f"Cookies file missing or path wrong: {cookies_path!r}")
             elif method == 'b':
                 profile = settings.get('firefox_profile', '').strip()
                 if profile:
@@ -268,7 +269,6 @@ class Downloader:
                     print("No firefox profile path saved")
         except Exception as e:
             print(f"Settings error: {e}")
-        self._cookie_opts_cache = result
         return result
 
     def _get_js_opts(self) -> dict:
@@ -287,7 +287,7 @@ class Downloader:
         if deno:
             self._js_opts_cache = {
                 "js_runtimes": {"deno": {"path": deno}},
-                "remote_components": {"ejs": {"source": "github"}},
+                "remote_components": ["ejs:github"],
             }
         else:
             print("ERROR: Deno not found")
@@ -299,12 +299,11 @@ class Downloader:
     
     def _parse_youtube_title_artist(self, raw_title: str, channel: str) -> tuple[str, str]:
         cleaned = self._clean_title(raw_title)
-
-        if ' - ' in cleaned:
-            parts = cleaned.split(' - ', 1)
+        
+        parts = re.split(r'\s+[-–—]\s+', cleaned, maxsplit=1)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
             return parts[1].strip(), parts[0].strip()
 
-        # No dash - use full cleaned title, channel as artist placeholder
         return cleaned, channel
     
     def extract_youtube_playlist(self, url: str) -> dict:
@@ -316,11 +315,6 @@ class Downloader:
             'ignoreerrors': True,
         }
         ydl_opts.update(self._get_cookie_opts())
-        ydl_opts.update({
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            },
-        })
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -454,16 +448,6 @@ class Downloader:
             "skip_download": True,
         }
         ydl_opts.update(self._get_cookie_opts())
-        ydl_opts.update({
-            "http_headers": {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            },
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["web", "android"],
-                }
-            },
-        })
         ydl_opts.update(self._get_js_opts())
 
         try:
@@ -474,13 +458,18 @@ class Downloader:
                 for e in entries:
                     if not e:
                         continue
+                    raw_title = e.get("title", "Unknown")
+                    channel = e.get("uploader", e.get("channel", "Unknown"))
+                    parsed_title, parsed_artist = self._parse_youtube_title_artist(raw_title, channel)
                     results.append({
                         "video_id": e.get("id", ""),
-                        "title":    e.get("title", "Unknown"),
-                        "artist":   e.get("uploader", e.get("channel", "Unknown")),
+                        "title": parsed_title,
+                        "artist": parsed_artist,
                         "duration": e.get("duration", 0),
                         "thumbnail": e.get("thumbnail", ""),
                     })
+                
+                deezer_query = f"{results[0]['title']} {results[0]['artist']}" if (is_url and results) else query
                 results = _enrich_with_deezer(query, results)
                 return results[:8]
         except Exception as e:
@@ -491,11 +480,14 @@ class Downloader:
         output_dir = getOutputDir()
         url = f"https://youtube.com/watch?v={video_id}"
 
-        clean_title  = self._clean_title(title)
+        clean_title = self._clean_title(title)
         clean_artist = artist.strip()
-        safe_title   = self._sanitize(clean_title)
-        safe_artist  = self._sanitize(clean_artist)
-        filename     = f"{safe_artist} - {safe_title}" if safe_artist else safe_title
+
+        if clean_artist:
+            clean_title = re.sub(rf'^{re.escape(clean_artist)}\s*[-–—]\s*', '', clean_title, flags=re.IGNORECASE).strip()
+            safe_title = self._sanitize(clean_title)
+            safe_artist = self._sanitize(clean_artist)
+            filename = f"{safe_artist} - {safe_title}" if safe_artist else safe_title
 
         def progress_hook(d):
             if d["status"] == "downloading" and on_progress:
@@ -529,16 +521,6 @@ class Downloader:
         }
 
         ydl_opts.update(self._get_cookie_opts())
-        ydl_opts.update({
-            "http_headers": {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            },
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["web", "android"],
-                }
-            },
-        })
         ydl_opts.update(self._get_js_opts())
 
         try:
